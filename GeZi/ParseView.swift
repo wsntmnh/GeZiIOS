@@ -69,7 +69,12 @@ struct ParseView: View {
             .sheet(isPresented: $showLogin) {
                 LoginSheet(pan: share?.pan ?? .quark) { cookie in
                     PanAPI.shared.saveCookie(cookie)
-                    showToast("已保存登录 Cookie，再点一次下载即可", isError: false)
+                    if linkText.isEmpty {
+                        showToast("已保存登录 Cookie，再点一次下载即可", isError: false)
+                    } else {
+                        showToast("已登录，正在用账号重新解析…", isError: false)
+                        analyze()
+                    }
                 }
             }
             .toolbar {
@@ -432,7 +437,7 @@ struct ParseView: View {
 
         Task {
             do {
-                let info = try await PanAPI.shared.downloadInfo(ref: ref, stoken: stoken, entry: entry)
+                let info = try await fetchInfo(ref: ref, entry: entry)
                 _ = try await center.create(info: info, ref: ref)
                 await MainActor.run {
                     downloading.removeAll { $0 == entry.id }
@@ -446,6 +451,22 @@ struct ParseView: View {
                     if text.contains("登录") { showLogin = true }
                 }
             }
+        }
+    }
+
+    /// 取直链。登录态刚换上时，旧的 stoken 是游客身份的，服务端会直接 400/401，
+    /// 这里自动换一次新 stoken 再试，用户不用回退重解析。
+    private func fetchInfo(ref: ShareRef, entry: CloudEntry) async throws -> PanAPI.DownloadInfo {
+        do {
+            return try await PanAPI.shared.downloadInfo(ref: ref, stoken: stoken, entry: entry)
+        } catch {
+            let text = error.localizedDescription
+            let retriable = text.contains("400") || text.contains("401") || text.contains("412")
+                || text.contains("登录") || text.contains("拦截")
+            guard retriable else { throw error }
+            let token = try await PanAPI.shared.stoken(for: ref)
+            await MainActor.run { stoken = token }
+            return try await PanAPI.shared.downloadInfo(ref: ref, stoken: token, entry: entry)
         }
     }
 

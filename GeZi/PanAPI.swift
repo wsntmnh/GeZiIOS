@@ -54,18 +54,34 @@ final class PanAPI {
 
     static let shared = PanAPI()
 
-    private let session: URLSession
+    /// 游客会话：自己维护 Cookie 存储，token 响应里下发的 __sdid/__puus 会被自动带上。
+    private let guestSession: URLSession
+    /// 登录会话：关闭自动 Cookie，只发我们在请求头里显式写的那一份。
+    /// 两套分开是为了避免「URLSession 存的游客 Cookie」和「网页登录抓的账号 Cookie」
+    /// 混成一条同名重复的 Cookie 头，服务端会直接 400 / 401。
+    private let plainSession: URLSession
 
     init() {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 60
-        config.httpShouldSetCookies = true
-        config.httpCookieAcceptPolicy = .always
-        session = URLSession(configuration: config)
+        let guestConfig = URLSessionConfiguration.default
+        guestConfig.timeoutIntervalForRequest = 20
+        guestConfig.timeoutIntervalForResource = 60
+        guestConfig.httpShouldSetCookies = true
+        guestConfig.httpCookieAcceptPolicy = .always
+        guestSession = URLSession(configuration: guestConfig)
+
+        let plainConfig = URLSessionConfiguration.ephemeral
+        plainConfig.timeoutIntervalForRequest = 20
+        plainConfig.timeoutIntervalForResource = 60
+        plainConfig.httpShouldSetCookies = false
+        plainConfig.httpCookieStorage = nil
+        plainSession = URLSession(configuration: plainConfig)
     }
 
-    /// 用户在设置里自行填的 Cookie（可为空；分享解析通常是游客身份就够）。
+    private var session: URLSession {
+        cookieText.isEmpty ? guestSession : plainSession
+    }
+
+    /// 用户在设置里自行填的 Cookie（可为空；分享解析游客身份就够，下载大文件要登录）。
     var cookieText: String {
         UserDefaults.standard.string(forKey: "gezi.cookie") ?? ""
     }
@@ -73,6 +89,10 @@ final class PanAPI {
     /// 网页登录抓到的 Cookie 存进来。
     func saveCookie(_ text: String) {
         UserDefaults.standard.set(text, forKey: "gezi.cookie")
+        // 账号换了就清掉旧的游客 Cookie，避免同一域名下两套凭证打架
+        if let store = guestSession.configuration.httpCookieStorage {
+            for cookie in store.cookies ?? [] { store.deleteCookie(cookie) }
+        }
     }
 
     // MARK: 链接解析
@@ -302,7 +322,19 @@ final class PanAPI {
             throw PanError(message: "请求被拦截（\(http.statusCode)），服务端没给原因")
         }
         guard http.statusCode == 200 else {
-            throw PanError(message: "接口返回 \(http.statusCode)")
+            // 400 这类网关级报错，正文可能是一小段 HTML 或 JSON，尽量把有用的部分带出来
+            var detail = ""
+            if let json = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any] {
+                let code = PanAPI.int64(json["code"])
+                let message = json["message"] as? String ?? ""
+                detail = message
+                if code != 0 { detail = detail.isEmpty ? "错误码 \(code)" : "\(detail)（\(code)）" }
+            }
+            if detail.isEmpty {
+                let raw = String(data: data.prefix(160), encoding: .utf8) ?? ""
+                detail = raw.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+            }
+            throw PanError(message: "接口返回 \(http.statusCode)\(detail.isEmpty ? "" : "：" + detail)")
         }
         guard let json = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any] else {
             throw PanError(message: "返回内容不是 JSON")

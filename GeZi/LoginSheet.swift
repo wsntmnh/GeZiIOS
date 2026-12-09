@@ -111,8 +111,13 @@ private struct WebLoginView: UIViewRepresentable {
             let scopedDomain = domain
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
                 guard let self = self, !scopedDomain.isEmpty else { return }
+                // 只留夸克/UC 自己的凭证类 Cookie：WebKit 里还堆着一堆统计、AB 实验的键，
+                // 全塞进请求头会让 Cookie 头超长，网关直接回 400。
                 let parts = cookies
-                    .filter { $0.domain.contains(scopedDomain) && !$0.value.isEmpty }
+                    .filter { cookie in
+                        guard cookie.domain.contains(scopedDomain), !cookie.value.isEmpty else { return false }
+                        return cookie.name.hasPrefix("__") || cookie.name == "b_user_access"
+                    }
                     .map { "\($0.name)=\($0.value)" }
                 guard !parts.isEmpty else { return }
                 let text = parts.joined(separator: "; ")

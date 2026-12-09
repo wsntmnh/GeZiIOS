@@ -72,6 +72,9 @@ final class DownloadCenter: NSObject, ObservableObject {
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 3600
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // Cookie 由我们自己按账号显式写进请求头，别让 URLSession 再叠一份游客 Cookie
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
         session = URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)
         load()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -173,6 +176,14 @@ final class DownloadCenter: NSObject, ObservableObject {
         return list
     }
 
+    private static let probeSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        return URLSession(configuration: config)
+    }()
+
     private struct ProbeResult {
         var total: Int64
         var supportsRange: Bool
@@ -187,7 +198,7 @@ final class DownloadCenter: NSObject, ObservableObject {
         let cookie = PanAPI.shared.cookieText
         if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
         req.timeoutInterval = 20
-        let (_, response) = try await URLSession.shared.data(for: req)
+        let (_, response) = try await DownloadCenter.probeSession.data(for: req)
         guard let http = response as? HTTPURLResponse else { return ProbeResult(total: 0, supportsRange: false) }
         var total: Int64 = 0
         if let range = http.value(forHTTPHeaderField: "Content-Range"), let slash = range.lastIndex(of: "/") {
