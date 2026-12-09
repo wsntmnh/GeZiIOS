@@ -10,6 +10,10 @@ struct PanProfile {
     var origin: String
     var userAgent: String
     var secChUa: String?
+    /// 客户端版本号，对应上游档案里的 ve。缺了它 /file/download 会判「不是官方客户端」。
+    var clientVersion: String
+    /// 系统标识，对应上游档案里的 sys。
+    var clientSys: String
 
     static func of(_ kind: PanKind) -> PanProfile {
         switch kind {
@@ -20,7 +24,9 @@ struct PanProfile {
                 referer: "https://drive.uc.cn/",
                 origin: "https://drive.uc.cn",
                 userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/ucpan_other_ch",
-                secChUa: "\"Not=A?Brand\";v=\"99\", \"Chromium\";v=\"100\", \"Google Chrome\";v=\"100\""
+                secChUa: "\"Not=A?Brand\";v=\"99\", \"Chromium\";v=\"100\", \"Google Chrome\";v=\"100\"",
+                clientVersion: "1.8.8",
+                clientSys: "win32"
             )
         default:
             return PanProfile(
@@ -29,7 +35,9 @@ struct PanProfile {
                 referer: "https://pan.quark.cn/",
                 origin: "https://pan.quark.cn",
                 userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.14.2 Chrome/112.0.5615.165 Electron/24.1.3.8 Safari/537.36 Channel/pckk_other_ch",
-                secChUa: nil
+                secChUa: nil,
+                clientVersion: "3.14.2",
+                clientSys: "win32"
             )
         }
     }
@@ -206,22 +214,40 @@ final class PanAPI {
             "pwd_id": ref.pwdId,
             "stoken": stoken,
         ]
-        let json = try await request(profile, path: "/1/clouddrive/file/download", query: ["entry": "ft"], body: body)
-        var url = ""
-        var name = entry.name
-        var size = entry.size
-        if let data = json["data"] as? [[String: Any]] {
-            for item in data {
-                if let u = item["download_url"] as? String, !u.isEmpty {
-                    url = u
+
+        // 对齐上游 GetShareDownloadAsync：入口 1 网页端 ft → 入口 2 基础参数 → 入口 3 移动端。
+        // 只问一个入口时，某些账号/网络下会拿到空 data，看起来就是「点了没反应」。
+        let attempts: [[String: String]] = [
+            ["entry": "ft"],
+            ["uc_param_str": ""],
+            ["uc_param_str": "", "fr": "android"],
+        ]
+
+        var best: DownloadInfo?
+        var lastError: PanError?
+
+        for extra in attempts {
+            do {
+                let json = try await request(profile, path: "/1/clouddrive/file/download", query: extra, body: body)
+                guard let data = json["data"] as? [[String: Any]] else { continue }
+                for item in data {
+                    guard let url = item["download_url"] as? String, url.count > 20 else { continue }
+                    var name = entry.name
                     if let n = item["file_name"] as? String, !n.isEmpty { name = n }
-                    size = max(size, PanAPI.int64(item["size"]))
-                    break
+                    let size = max(entry.size, PanAPI.int64(item["size"]))
+                    let info = DownloadInfo(url: url, name: name, size: size)
+                    if best == nil || info.url.count > (best?.url.count ?? 0) { best = info }
                 }
+                if best != nil { break }
+            } catch let error as PanError {
+                lastError = error
+            } catch {
+                lastError = PanError(message: error.localizedDescription)
             }
         }
-        guard !url.isEmpty else { throw PanError(message: "这个文件没取到直链，可能被限制或需要登录") }
-        return DownloadInfo(url: url, name: name, size: size)
+
+        if let best = best { return best }
+        throw lastError ?? PanError(message: "接口没返回直链（data 为空），换个入口也没用，可能这个文件被限制下载")
     }
 
     // MARK: 请求
@@ -230,9 +256,21 @@ final class PanAPI {
         guard var comps = URLComponents(string: profile.apiBase + path) else {
             throw PanError(message: "地址拼装失败")
         }
-        var items = [URLQueryItem(name: "pr", value: profile.pr), URLQueryItem(name: "fr", value: "pc")]
-        for (key, value) in query { items.append(URLQueryItem(name: key, value: value)) }
-        comps.queryItems = items
+        // 基础参数必须带齐 pr / fr / sys / ve，少一个就会被判非官方客户端。
+        var params: [(String, String)] = [
+            ("pr", profile.pr),
+            ("fr", "pc"),
+        ]
+        if !profile.clientSys.isEmpty { params.append(("sys", profile.clientSys)) }
+        if !profile.clientVersion.isEmpty { params.append(("ve", profile.clientVersion)) }
+        for (key, value) in query {
+            if let index = params.firstIndex(where: { $0.0 == key }) {
+                params[index].1 = value
+            } else {
+                params.append((key, value))
+            }
+        }
+        comps.queryItems = params.map { URLQueryItem(name: $0.0, value: $0.1) }
         guard let url = comps.url else { throw PanError(message: "地址拼装失败") }
 
         var req = URLRequest(url: url)
@@ -282,6 +320,7 @@ final class PanAPI {
         req.setValue(isAPI ? "cors" : "navigate", forHTTPHeaderField: "Sec-Fetch-Mode")
         req.setValue("same-site", forHTTPHeaderField: "Sec-Fetch-Site")
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        req.setValue("no-cache", forHTTPHeaderField: "Pragma")
         if let sec = profile.secChUa { req.setValue(sec, forHTTPHeaderField: "Sec-Ch-Ua") }
         let cookie = cookieText
         if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }

@@ -21,6 +21,7 @@ struct ParseView: View {
     @State private var loadingMore = false
     @State private var downloading: [String] = []
     @State private var toast: String?
+    @State private var toastIsError = false
 
     private var currentFid: String {
         levels.last?.id ?? "0"
@@ -51,11 +52,13 @@ struct ParseView: View {
                         Text(toast)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.white)
-                            .lineLimit(1)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
-                            .background(Theme.ink.opacity(0.9))
-                            .clipShape(Capsule())
+                            .background((toastIsError ? Theme.danger : Theme.ink).opacity(0.93))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .padding(.horizontal, 24)
                             .padding(.bottom, 30)
                     }
                 }
@@ -409,27 +412,31 @@ struct ParseView: View {
 
     private func download(_ entry: CloudEntry) {
         guard let ref = share else { return }
-        if !downloading.contains(entry.id) { downloading.append(entry.id) }
+        guard !downloading.contains(entry.id) else { return }
+        downloading.append(entry.id)
+        showToast("正在获取直链…", isError: false)
+
         Task {
             do {
                 let info = try await PanAPI.shared.downloadInfo(ref: ref, stoken: stoken, entry: entry)
                 _ = try await center.create(info: info, ref: ref)
                 await MainActor.run {
                     downloading.removeAll { $0 == entry.id }
-                    showToast("已加入下载：\(entry.name)")
+                    showToast("已加入下载：\(entry.name)", isError: false)
                 }
             } catch {
                 await MainActor.run {
                     downloading.removeAll { $0 == entry.id }
-                    errorText = error.localizedDescription
+                    showToast("下载失败：" + error.localizedDescription, isError: true)
                 }
             }
         }
     }
 
-    private func showToast(_ text: String) {
+    private func showToast(_ text: String, isError: Bool) {
         toast = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+        toastIsError = isError
+        DispatchQueue.main.asyncAfter(deadline: .now() + (isError ? 5.0 : 2.4)) {
             if toast == text { toast = nil }
         }
     }
