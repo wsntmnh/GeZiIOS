@@ -184,6 +184,8 @@ final class DownloadCenter: NSObject, ObservableObject {
         req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(profile.referer, forHTTPHeaderField: "Referer")
+        let cookie = PanAPI.shared.cookieText
+        if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
         req.timeoutInterval = 20
         let (_, response) = try await URLSession.shared.data(for: req)
         guard let http = response as? HTTPURLResponse else { return ProbeResult(total: 0, supportsRange: false) }
@@ -246,6 +248,8 @@ final class DownloadCenter: NSObject, ObservableObject {
         var req = URLRequest(url: url)
         req.setValue(item.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(item.referer, forHTTPHeaderField: "Referer")
+        let cookie = PanAPI.shared.cookieText
+        if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
         req.timeoutInterval = 30
         if seg.end >= 0 {
             req.setValue("bytes=\(seg.start + seg.done)-\(seg.end)", forHTTPHeaderField: "Range")
