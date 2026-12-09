@@ -469,13 +469,13 @@ struct ParseView: View {
             // 拿游客那次列目录的 token 去取链，服务端会直接回「非法token(14001)」。
             // 所以重新列一次当前目录，用新拿到的 token 取链。
             let token = try await PanAPI.shared.stoken(for: ref)
-            let page = try await PanAPI.shared.listPage(ref: ref, stoken: token, dirFid: currentFid, page: 1)
-            let fresh = page.entries.first(where: { $0.id == entry.id })
-                ?? page.entries.first(where: { $0.name == entry.name })
+            let result = try await PanAPI.shared.listPage(ref: ref, stoken: token, dirFid: currentFid, page: 1)
+            let fresh = result.entries.first(where: { $0.id == entry.id })
+                ?? result.entries.first(where: { $0.name == entry.name })
             await MainActor.run {
                 stoken = token
-                entries = page.entries
-                totalCount = page.total
+                entries = result.entries
+                totalCount = result.total
                 page = 1
             }
             guard let matched = fresh else {
