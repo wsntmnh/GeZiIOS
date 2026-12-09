@@ -64,7 +64,7 @@ struct DownloadsView: View {
                         HStack(spacing: 6) {
                             Text(statusText(item))
                             Text("·")
-                            Text("\(ByteText.string(progressBytes[item.id] ?? item.doneBytes)) / \(item.displaySize)")
+                            Text("\(ByteText.string(center.progressBytes[item.id] ?? item.doneBytes)) / \(item.displaySize)")
                             if item.status == .running, let speed = center.speeds[item.id], speed > 0 {
                                 Text("·")
                                 Text(ByteText.speed(speed))
@@ -115,7 +115,7 @@ struct DownloadsView: View {
 
     private func progressValue(_ item: DownloadItem) -> Double {
         if item.totalBytes > 0 {
-            let bytes = progressBytes[item.id] ?? item.doneBytes
+            let bytes = center.progressBytes[item.id] ?? item.doneBytes
             return Double(min(bytes, item.totalBytes)) / Double(item.totalBytes)
         }
         return item.status == .finished ? 1 : 0
