@@ -22,6 +22,7 @@ struct ParseView: View {
     @State private var downloading: [String] = []
     @State private var toast: String?
     @State private var toastIsError = false
+    @State private var showLogin = false
 
     private var currentFid: String {
         levels.last?.id ?? "0"
@@ -65,7 +66,20 @@ struct ParseView: View {
             }
             .navigationTitle("鸽子下载")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showLogin) {
+                LoginSheet(pan: share?.pan ?? .quark) { cookie in
+                    PanAPI.shared.saveCookie(cookie)
+                    showToast("已保存登录 Cookie，再点一次下载即可", isError: false)
+                }
+            }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showLogin = true
+                    } label: {
+                        Image(systemName: "person.crop.circle")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         if let text = UIPasteboard.general.string, !text.isEmpty {
@@ -302,9 +316,9 @@ struct ParseView: View {
         CardBox("说明") {
             VStack(alignment: .leading, spacing: 6) {
                 line("· 支持夸克网盘、UC 网盘的分享链接，带提取码也能直接识别。")
-                line("· 免转存直接取直链下载，不占网盘空间。")
+                line("· 免转存直接取直链下载，不占网盘空间；压缩包、视频这类文件需要登录（游客只能直连单张图片）。")
                 line("· 阿里云盘、迅雷云盘的分享需要账号授权，这个版本暂未支持。")
-                line("· 取不到直链时，多半是分享失效，或接口要求登录。")
+                line("· 点左上角头像可在 App 内直接登录夸克 / UC，登录后取直链不再受限。")
             }
         }
     }
@@ -427,7 +441,9 @@ struct ParseView: View {
             } catch {
                 await MainActor.run {
                     downloading.removeAll { $0 == entry.id }
-                    showToast("下载失败：" + error.localizedDescription, isError: true)
+                    let text = error.localizedDescription
+                    showToast("下载失败：" + text, isError: true)
+                    if text.contains("登录") { showLogin = true }
                 }
             }
         }

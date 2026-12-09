@@ -70,6 +70,11 @@ final class PanAPI {
         UserDefaults.standard.string(forKey: "gezi.cookie") ?? ""
     }
 
+    /// 网页登录抓到的 Cookie 存进来。
+    func saveCookie(_ text: String) {
+        UserDefaults.standard.set(text, forKey: "gezi.cookie")
+    }
+
     // MARK: 链接解析
 
     func parseShare(_ text: String) -> ShareRef? {
@@ -286,7 +291,15 @@ final class PanAPI {
             throw PanError(message: "网络没有响应")
         }
         if http.statusCode == 401 || http.statusCode == 412 {
-            throw PanError(message: "请求被拦截（\(http.statusCode)），链接可能已失效，或被要求登录")
+            // 夸克/UC 的 401 会把真实原因写在 body 里，例如
+            // {"status":401,"code":31001,"message":"require login [pc web guest only allows single image]"}
+            // 只看状态码会误报成「链接失效」。
+            if let json = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any] {
+                let code = PanAPI.int64(json["code"])
+                let raw = json["message"] as? String ?? ""
+                throw PanError(message: PanAPI.authMessage(code: code, raw: raw, status: http.statusCode))
+            }
+            throw PanError(message: "请求被拦截（\(http.statusCode)），服务端没给原因")
         }
         guard http.statusCode == 200 else {
             throw PanError(message: "接口返回 \(http.statusCode)")
@@ -342,6 +355,20 @@ final class PanAPI {
         if let n = value as? Int { return n != 0 }
         if let s = value as? String { return s == "1" || s.lowercased() == "true" }
         return false
+    }
+
+    static func authMessage(code: Int64, raw: String, status: Int) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("require login") || lower.contains("guest only") {
+            return "夸克/UC 现在限制未登录下载：游客只能直连单张图片，压缩包、视频这类文件必须登录。点右上角头像登录自己的网盘账号，再回来点下载。"
+        }
+        if code == 31001 {
+            return "文件不存在或已被删除"
+        }
+        if status == 412 {
+            return "请求被风控拦截（412），稍后再试，或登录账号后再下"
+        }
+        return raw.isEmpty ? "请求被拦截（\(status)）" : raw
     }
 
     private static func friendlyCode(_ code: Int64, _ message: String) -> String {

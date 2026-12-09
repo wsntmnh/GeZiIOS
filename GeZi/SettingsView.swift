@@ -1,13 +1,17 @@
 import SwiftUI
 
+private enum SettingsSheet: String, Identifiable {
+    case cookie, login, about
+    var id: String { rawValue }
+}
+
 struct SettingsView: View {
     @EnvironmentObject private var center: DownloadCenter
 
     @AppStorage("gezi.connections") private var connections: Int = 8
     @AppStorage("gezi.cookie") private var cookie: String = ""
 
-    @State private var showCookieEditor = false
-    @State private var showAbout = false
+    @State private var sheet: SettingsSheet?
 
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
@@ -33,11 +37,17 @@ struct SettingsView: View {
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $showCookieEditor) {
-                CookieEditor(text: $cookie)
-            }
-            .sheet(isPresented: $showAbout) {
-                AboutSheet(version: version)
+            .sheet(item: $sheet) { item in
+                switch item {
+                case .cookie:
+                    CookieEditor(text: $cookie)
+                case .login:
+                    LoginSheet(pan: .quark) { cookie in
+                        PanAPI.shared.saveCookie(cookie)
+                    }
+                case .about:
+                    AboutSheet(version: version)
+                }
             }
         }
     }
@@ -70,7 +80,7 @@ struct SettingsView: View {
         CardBox("账号（可选）") {
             VStack(alignment: .leading, spacing: 10) {
                 Button {
-                    showCookieEditor = true
+                    sheet = .cookie
                 } label: {
                     HStack {
                         Text(cookie.isEmpty ? "未填写 Cookie" : "已填写 Cookie（\(cookie.count) 字符）")
@@ -84,7 +94,27 @@ struct SettingsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Text("解析公开分享用不上；遇到「需要登录」的提示时，粘自己浏览器的 Cookie 再试。")
+                Button {
+                    sheet = .login
+                } label: {
+                    HStack {
+                        Image(systemName: "person.crop.circle.badge.checkmark")
+                            .font(.system(size: 15))
+                            .foregroundStyle(Theme.brand)
+                        Text("在 App 里网页登录，自动抓 Cookie")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Theme.brand)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.ink3)
+                    }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Text("夸克/UC 现在只允许游客直连单张图片，压缩包、视频这类必须登录。登录后取直链不再受限。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.ink3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -145,7 +175,7 @@ struct SettingsView: View {
                 Divider().overlay(Theme.line)
 
                 Button {
-                    showAbout = true
+                    sheet = .about
                 } label: {
                     HStack {
                         Text("开源许可与致谢")
