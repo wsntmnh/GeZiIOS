@@ -462,11 +462,26 @@ struct ParseView: View {
         } catch {
             let text = error.localizedDescription
             let retriable = text.contains("400") || text.contains("401") || text.contains("412")
-                || text.contains("登录") || text.contains("拦截")
+                || text.contains("登录") || text.contains("拦截") || text.contains("token")
             guard retriable else { throw error }
+
+            // 换了账号身份后：stoken 要换新，分享里每个文件的 fids_token 也是跟会话绑的，
+            // 拿游客那次列目录的 token 去取链，服务端会直接回「非法token(14001)」。
+            // 所以重新列一次当前目录，用新拿到的 token 取链。
             let token = try await PanAPI.shared.stoken(for: ref)
-            await MainActor.run { stoken = token }
-            return try await PanAPI.shared.downloadInfo(ref: ref, stoken: token, entry: entry)
+            let page = try await PanAPI.shared.listPage(ref: ref, stoken: token, dirFid: currentFid, page: 1)
+            let fresh = page.entries.first(where: { $0.id == entry.id })
+                ?? page.entries.first(where: { $0.name == entry.name })
+            await MainActor.run {
+                stoken = token
+                entries = page.entries
+                totalCount = page.total
+                page = 1
+            }
+            guard let matched = fresh else {
+                throw PanError(message: "这个文件不在当前目录了（可能分享内容变了），请重新解析")
+            }
+            return try await PanAPI.shared.downloadInfo(ref: ref, stoken: token, entry: matched)
         }
     }
 
