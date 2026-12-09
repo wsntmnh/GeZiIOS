@@ -1,0 +1,319 @@
+import Foundation
+
+// MARK: - 客户端身份档案
+
+/// 取链与下载必须共用同一份身份，否则 CDN 会判定「取链是一个客户端、下载是另一个」，降速或直接 403。
+struct PanProfile {
+    var apiBase: String
+    var pr: String
+    var referer: String
+    var origin: String
+    var userAgent: String
+    var secChUa: String?
+
+    static func of(_ kind: PanKind) -> PanProfile {
+        switch kind {
+        case .uc:
+            return PanProfile(
+                apiBase: "https://pc-api.uc.cn",
+                pr: "UCBrowser",
+                referer: "https://drive.uc.cn/",
+                origin: "https://drive.uc.cn",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/ucpan_other_ch",
+                secChUa: "\"Not=A?Brand\";v=\"99\", \"Chromium\";v=\"100\", \"Google Chrome\";v=\"100\""
+            )
+        default:
+            return PanProfile(
+                apiBase: "https://drive-pc.quark.cn",
+                pr: "ucpro",
+                referer: "https://pan.quark.cn/",
+                origin: "https://pan.quark.cn",
+                userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.14.2 Chrome/112.0.5615.165 Electron/24.1.3.8 Safari/537.36 Channel/pckk_other_ch",
+                secChUa: nil
+            )
+        }
+    }
+}
+
+struct PanError: LocalizedError {
+    var message: String
+    var errorDescription: String? { message }
+}
+
+// MARK: - 接口
+
+final class PanAPI {
+
+    static let shared = PanAPI()
+
+    private let session: URLSession
+
+    init() {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 60
+        config.httpShouldSetCookies = true
+        config.httpCookieAcceptPolicy = .always
+        session = URLSession(configuration: config)
+    }
+
+    /// 用户在设置里自行填的 Cookie（可为空；分享解析通常是游客身份就够）。
+    var cookieText: String {
+        UserDefaults.standard.string(forKey: "gezi.cookie") ?? ""
+    }
+
+    // MARK: 链接解析
+
+    func parseShare(_ text: String) -> ShareRef? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+
+        var pieces = trimmed
+        if let second = pieces.range(of: "http", range: pieces.index(after: pieces.startIndex)..<pieces.endIndex) {
+            pieces = String(pieces[..<second.lowerBound])
+        }
+        let lower = pieces.lowercased()
+
+        let pan: PanKind
+        if lower.contains("quark.cn") {
+            pan = .quark
+        } else if lower.contains("drive.uc.cn") || lower.contains("uc.cn") {
+            pan = .uc
+        } else if lower.contains("aliyundrive.com") || lower.contains("alipan.com") {
+            pan = .aliyun
+        } else if lower.contains("xunlei.com") {
+            pan = .xunlei
+        } else {
+            return nil
+        }
+
+        let idPattern: String
+        switch pan {
+        case .quark, .uc: idPattern = "/s/([A-Za-z0-9]{8,24})"
+        case .aliyun: idPattern = "/s/([A-Za-z0-9]{8,16})"
+        case .xunlei: idPattern = "/s/([A-Za-z0-9]{16,40})"
+        }
+
+        var pwdId = PanAPI.firstGroup(idPattern, pieces) ?? ""
+        if let cut = pwdId.range(of: "http") {
+            pwdId = String(pwdId[..<cut.lowerBound])
+        }
+        if pwdId.isEmpty { return nil }
+
+        var passcode = PanAPI.firstGroup("pwd=([A-Za-z0-9]+)", pieces) ?? ""
+        if passcode.isEmpty {
+            passcode = PanAPI.firstGroup("(?:提取码|提取碼|密码|密碼|访问码|訪問碼)\\s*[=:：]?\\s*([A-Za-z0-9]{1,12})", pieces) ?? ""
+        }
+
+        var startFid = "0"
+        if let fid = PanAPI.firstGroup("/([A-Za-z0-9]{32})(?:-[^/?#]*)?", pieces), fid != pwdId {
+            startFid = fid
+        }
+
+        return ShareRef(pan: pan, pwdId: pwdId, passcode: passcode, startFid: startFid, raw: pieces)
+    }
+
+    private static func firstGroup(_ pattern: String, _ text: String) -> String? {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = text as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        guard let match = re.firstMatch(in: text, options: [], range: range), match.numberOfRanges > 1 else { return nil }
+        let r = match.range(at: 1)
+        if r.location == NSNotFound { return nil }
+        return ns.substring(with: r)
+    }
+
+    // MARK: 分享凭证
+
+    func stoken(for ref: ShareRef) async throws -> String {
+        let profile = PanProfile.of(ref.pan)
+        let json = try await request(profile, path: "/1/clouddrive/share/sharepage/token",
+                                     query: [:],
+                                     body: ["pwd_id": ref.pwdId, "passcode": ref.passcode])
+        guard let data = json["data"] as? [String: Any], let token = data["stoken"] as? String, !token.isEmpty else {
+            throw PanError(message: "这个分享拿不到访问凭证，可能已被取消或提取码不对")
+        }
+        return token
+    }
+
+    // MARK: 目录
+
+    struct PageResult {
+        var entries: [CloudEntry]
+        var total: Int
+        var title: String
+    }
+
+    func listPage(ref: ShareRef, stoken: String, dirFid: String, page: Int) async throws -> PageResult {
+        let profile = PanProfile.of(ref.pan)
+        let query: [String: String] = [
+            "pwd_id": ref.pwdId,
+            "stoken": stoken,
+            "pdir_fid": dirFid,
+            "force": "0",
+            "_page": "\(page)",
+            "_size": "50",
+            "_fetch_banner": "0",
+            "_fetch_share": "1",
+            "_fetch_total": "1",
+            "_sort": "file_type:asc,updated_at:desc",
+            "ver": "2",
+            "fetch_share_full_path": "0",
+        ]
+        let json = try await request(profile, path: "/1/clouddrive/share/sharepage/detail", query: query, body: [:])
+
+        var entries: [CloudEntry] = []
+        var title = "分享 \(ref.pwdId)"
+        if let data = json["data"] as? [String: Any] {
+            if let list = data["list"] as? [[String: Any]] {
+                for item in list {
+                    let fid = item["fid"] as? String ?? ""
+                    if fid.isEmpty { continue }
+                    entries.append(CloudEntry(
+                        id: fid,
+                        name: item["file_name"] as? String ?? "未命名",
+                        size: PanAPI.int64(item["size"]),
+                        isDir: PanAPI.bool(item["dir"]),
+                        token: item["share_fid_token"] as? String ?? ""
+                    ))
+                }
+            }
+            if let share = data["share"] as? [String: Any], let t = share["title"] as? String, !t.isEmpty {
+                title = t
+            }
+        }
+        var total = 0
+        if let meta = json["metadata"] as? [String: Any] {
+            total = Int(PanAPI.int64(meta["_total"]))
+        }
+        if total == 0 { total = entries.count }
+        return PageResult(entries: entries, total: total, title: title)
+    }
+
+    // MARK: 直链
+
+    struct DownloadInfo {
+        var url: String
+        var name: String
+        var size: Int64
+    }
+
+    func downloadInfo(ref: ShareRef, stoken: String, entry: CloudEntry) async throws -> DownloadInfo {
+        let profile = PanProfile.of(ref.pan)
+        let body: [String: Any] = [
+            "fids": [entry.id],
+            "fids_token": [entry.token],
+            "pwd_id": ref.pwdId,
+            "stoken": stoken,
+        ]
+        let json = try await request(profile, path: "/1/clouddrive/file/download", query: ["entry": "ft"], body: body)
+        var url = ""
+        var name = entry.name
+        var size = entry.size
+        if let data = json["data"] as? [[String: Any]] {
+            for item in data {
+                if let u = item["download_url"] as? String, !u.isEmpty {
+                    url = u
+                    if let n = item["file_name"] as? String, !n.isEmpty { name = n }
+                    size = max(size, PanAPI.int64(item["size"]))
+                    break
+                }
+            }
+        }
+        guard !url.isEmpty else { throw PanError(message: "这个文件没取到直链，可能被限制或需要登录") }
+        return DownloadInfo(url: url, name: name, size: size)
+    }
+
+    // MARK: 请求
+
+    private func request(_ profile: PanProfile, path: String, query: [String: String], body: [String: Any]) async throws -> [String: Any] {
+        guard var comps = URLComponents(string: profile.apiBase + path) else {
+            throw PanError(message: "地址拼装失败")
+        }
+        var items = [URLQueryItem(name: "pr", value: profile.pr), URLQueryItem(name: "fr", value: "pc")]
+        for (key, value) in query { items.append(URLQueryItem(name: key, value: value)) }
+        comps.queryItems = items
+        guard let url = comps.url else { throw PanError(message: "地址拼装失败") }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = body.isEmpty ? "GET" : "POST"
+        applyHeaders(&req, profile: profile, isAPI: true)
+        if !body.isEmpty {
+            req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+            req.setValue("application/json;charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        }
+
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw PanError(message: "网络没有响应")
+        }
+        if http.statusCode == 401 || http.statusCode == 412 {
+            throw PanError(message: "请求被拦截（\(http.statusCode)），链接可能已失效，或被要求登录")
+        }
+        guard http.statusCode == 200 else {
+            throw PanError(message: "接口返回 \(http.statusCode)")
+        }
+        guard let json = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any] else {
+            throw PanError(message: "返回内容不是 JSON")
+        }
+
+        let code = PanAPI.int64(json["code"])
+        if code != 0 {
+            let message = json["message"] as? String ?? "错误码 \(code)"
+            throw PanError(message: PanAPI.friendlyCode(code, message))
+        }
+        let status = PanAPI.int64(json["status"])
+        if status != 0 && status != 200 {
+            let message = json["message"] as? String ?? "状态 \(status)"
+            throw PanError(message: PanAPI.friendlyCode(status, message))
+        }
+        return json
+    }
+
+    private func applyHeaders(_ req: inout URLRequest, profile: PanProfile, isAPI: Bool) {
+        req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(isAPI ? "application/json, text/plain, */*"
+                           : "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                      forHTTPHeaderField: "Accept")
+        req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        req.setValue(profile.referer, forHTTPHeaderField: "Referer")
+        req.setValue(profile.origin, forHTTPHeaderField: "Origin")
+        req.setValue(isAPI ? "empty" : "document", forHTTPHeaderField: "Sec-Fetch-Dest")
+        req.setValue(isAPI ? "cors" : "navigate", forHTTPHeaderField: "Sec-Fetch-Mode")
+        req.setValue("same-site", forHTTPHeaderField: "Sec-Fetch-Site")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        if let sec = profile.secChUa { req.setValue(sec, forHTTPHeaderField: "Sec-Ch-Ua") }
+        let cookie = cookieText
+        if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+    }
+
+    // MARK: 数值转换
+
+    private static func int64(_ value: Any?) -> Int64 {
+        if let n = value as? Int64 { return n }
+        if let n = value as? Int { return Int64(n) }
+        if let n = value as? Double { return Int64(n) }
+        if let s = value as? String, let n = Int64(s) { return n }
+        if let b = value as? Bool { return b ? 1 : 0 }
+        return 0
+    }
+
+    private static func bool(_ value: Any?) -> Bool {
+        if let b = value as? Bool { return b }
+        if let n = value as? Int { return n != 0 }
+        if let s = value as? String { return s == "1" || s.lowercased() == "true" }
+        return false
+    }
+
+    private static func friendlyCode(_ code: Int64, _ message: String) -> String {
+        switch code {
+        case 41004: return "这个分享需要提取码，请在链接后面加上「提取码：xxxx」"
+        case 41006: return "提取码不对"
+        case 41008: return "分享已失效或被取消"
+        case 41010: return "分享正在审核，暂时打不开"
+        case 31001: return "文件不存在或已被删除"
+        case 401: return "需要登录（可在设置里填自己的 Cookie）"
+        default: return message
+        }
+    }
+}
