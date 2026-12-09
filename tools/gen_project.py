@@ -212,7 +212,7 @@ TARGET = '''\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tINFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 \t\t\t\tINFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 \t\t\t\tINFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-\t\t\t\tINFOPLIST_KEY_UIFileSharingEnabled = YES;
+\t\t\t\tINFOPLIST_FILE = GeZi/Info.plist;
 \t\t\t\tINFOPLIST_KEY_UILaunchScreen_Generation = YES;
 \t\t\t\tINFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait";
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 16.0;
